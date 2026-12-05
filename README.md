@@ -13,7 +13,7 @@
 
 *For educational, authorized security research, and law enforcement use only*
 
-[Features](#-features) • [Installation](#-installation) • [Usage](#-usage) • [What's New](#-whats-new-in-v240)
+[Features](#-features) • [Installation](#-installation) • [Usage](#-usage) • [What's New](#-whats-new-in-v240) • [Legal Evidence Module](#-legal-evidence-module-pbl_legalpy)
 
 </div>
 
@@ -206,6 +206,7 @@ bugs, and making the tool run cleanly on Windows and macOS, not just Linux.
 | **LE case mode** | Case tracking (number, officer, agency, type, priority), JSON/CSV/HTML report export |
 | **History** | Every lookup is tracked; first/last seen and carrier-change detection surface automatically |
 | **Caching** | SQLite-backed cache so repeat lookups are instant and offline-capable |
+| **Legal evidence module** | Optional, separate tool (`pbl_legal.py`) for authorised investigations - RICA requests, same-entity evidence, cell-site analysis. Gated behind a registered legal authorisation; see [below](#-legal-evidence-module-pbl_legalpy) |
 
 -----
 
@@ -247,10 +248,14 @@ python PhoneBookLOCA +14155552671
 
 ```
 phonenumbers>=8.12.0    # Core phone number parsing/geocoding/carrier lookup
-requests>=2.25.0        # HTTP requests (OpenCellID)
+requests>=2.25.0        # HTTP requests (OpenCellID, and optionally Unwired Labs - see below)
 rich>=13.0.0            # Enhanced terminal UI (optional, recommended)
 colorama>=0.4.6         # Windows-only, for correct ANSI colors
 ```
+
+`pbl_legal.py` (the [legal evidence module](#-legal-evidence-module-pbl_legalpy)) is a separate script in the
+same repo. It needs only `phonenumbers` (already above); `requests` is optional and only used if you set
+`UNWIREDLABS_API_KEY`. No extra install step - it just needs to be in the same folder as `PhoneBookLOCA`.
 
 ### Optional: free API keys (AI briefings, OpenCellID)
 
@@ -366,17 +371,163 @@ commit, offer to tag the release, and push. See the top of each file for details
 - Generates investigative leads and passive OSINT starting points
 
 ### ❌ What this tool does NOT do
-- Provide real-time GPS tracking
-- Access live carrier network/location data
+- Provide real-time GPS tracking or live cell-tower triangulation of a number - no OSINT tool can; that
+  requires signal data inside the carrier's own network equipment
+- Access live carrier network/location data, by any means (including SS7)
 - Bypass legal warrant/subpoena requirements
 - Guarantee precise device location
 
+This applies equally to the [legal evidence module](#-legal-evidence-module-pbl_legalpy): its `towers`
+command analyses cell-site records you already lawfully hold, it does not perform live triangulation.
+
 ### 📋 For real-time tracking or subscriber records
 
-Law enforcement must go through proper legal process: obtain a court order/warrant or subpoena, contact
-the carrier's legal compliance department, and request an emergency ping (life-threatening situations) or
-CDR through that channel — see `data/carrier_contacts.json` for a starting list of public compliance
-portals. This tool does not substitute for that process.
+Law enforcement must go through proper legal process. In South Africa this is two distinct instruments,
+not one:
+- **Historical records** (subscriber/RICA info, call data records, historical cell-site logs) — typically a
+  **Section 205 subpoena** (Criminal Procedure Act) served on the operator's legal compliance department.
+- **Real-time location** (ongoing tracking of a device as it moves, or a one-off "ping" right now) — a
+  **RICA real-time communication-related direction from a designated judge** (RICA sections 17-18), a
+  separate and stricter process. A Section 205 subpoena does not cover this.
+
+See `data/carrier_contacts.json` for a starting list of public compliance portals. This tool does not
+substitute for either process, and the legal evidence module's `auth add` command exists to record which
+instrument you obtained, for which purpose, before any restricted command will run.
+
+-----
+
+## 🏛️ Legal Evidence Module (`pbl_legal.py`)
+
+A separate, standalone companion script (own versioning, currently v2.6.0) for investigations carried out
+under legal authority — a Section 205 subpoena, a RICA direction, a court order, or foreign legal process
+(e.g. an FBI request routed through mutual legal assistance). It is **not** part of `PhoneBookLOCA`'s normal
+OSINT flow and does not change any existing command.
+
+**Core idea:** every restricted action is gated behind a legal authorisation you register first, scoped to
+a specific case, purpose and list of numbers, and every allowed or denied use is written to a tamper-evident
+audit log. It cannot verify that a subpoena is genuine — that's still on you and your organisation's process
+— but it stops a restricted command from running at all until something is registered to cover it, and it
+proves afterwards that nothing was quietly skipped or added later.
+
+```bash
+python3 pbl_legal.py auth add --case HAWKS-2026-014        # register the authorisation once per case
+python3 pbl_legal.py rica request +27821234567 --case HAWKS-2026-014
+python3 pbl_legal.py towers operator_records.csv --case HAWKS-2026-014
+python3 pbl_legal.py link report --case HAWKS-2026-014
+python3 pbl_legal.py audit verify
+```
+
+### What it does NOT do
+
+- **No live location of any kind.** `towers` analyses cell-site records the operator has *already handed
+  over* under your legal process. It does not triangulate a live signal, and nothing in this module can -
+  that requires access to signal data inside the carrier's own equipment, which no outside script can reach.
+- **No RICA/subscriber lookup of its own.** RICA registration data is held by the network and released only
+  on legal process; `rica request` produces a request worksheet for what to ask the operator, `rica record`
+  logs what they send back. Neither looks anything up itself.
+- **Same-entity scores are indicators, not proof.** Every report states the weights used and says so
+  explicitly - a score is a lead to corroborate, not an identification.
+
+### `auth` — register and manage legal authorisations
+
+```bash
+python3 pbl_legal.py auth add --case HAWKS-2026-014 \
+  --type s205_subpoena --reference "205/2026/014" \
+  --authority "Pretoria Magistrate" --issued-to "Hawks DPCI - Capt Mokoena" \
+  --issued 2026-11-01 --purposes "subscriber_info,call_data_records,cell_site_location" \
+  --numbers "+27821234567,+27839876543" --doc scan_of_subpoena.pdf
+```
+
+Every number you'll later analyse must be listed here, under a purpose that covers what you're about to do
+(`subscriber_info`, `call_data_records`, `cell_site_location`). A number or purpose not listed is refused,
+not silently skipped, unless you pass `--only-covered` to `towers`. `--type` records which legal instrument
+you have (`s205_subpoena`, `court_order`, `search_warrant`, `rica_direction`, `foreign_legal_process`,
+`other`) - the tool doesn't police which instrument suits which purpose, that's your legal judgement, but it
+keeps an honest record of what you said you had.
+
+Other commands: `auth list`, `auth show <id>`, `auth revoke <id> --reason "..."`,
+`auth check --case ... --purpose ... --number ...` (dry-run the gate without doing anything).
+
+**Two-person rule (optional, recommended):** set `PBL_TWO_PERSON=1` and every new authorisation is
+registered as `pending` until a *different* user runs `auth verify <id>` to activate it. Nothing restricted
+runs on a pending authorisation.
+
+### `audit` — tamper-evident log
+
+Every allowed and denied use of a restricted command is logged with a SHA-256 hash chain - each entry
+commits to the one before it, so altering or removing a past entry breaks the chain.
+
+```bash
+python3 pbl_legal.py audit show --case HAWKS-2026-014 --last 25
+python3 pbl_legal.py audit verify      # proves nothing was altered or removed; prints the chain head
+```
+
+### `rica` — subscriber-information workflow
+
+```bash
+python3 pbl_legal.py rica request +27821234567 --case HAWKS-2026-014   # request worksheet (not a legal instrument)
+python3 pbl_legal.py rica record +27821234567 --case HAWKS-2026-014    # log what the operator sent back
+python3 pbl_legal.py rica status +27821234567 --case HAWKS-2026-014
+```
+
+`rica record` validates a South African ID's checksum and plausibility if you have one (flagging a fabricated
+ID as itself a lead) but **never stores the ID number** - only a case-specific HMAC fingerprint, so the same
+identity can be recognised across numbers without the raw ID ever touching disk. If two numbers turn out to
+share a fingerprint, it offers to record that as same-entity evidence on the spot.
+
+### `link` — same-entity evidence, with a transparent score
+
+Evidence that two numbers are used by the same person or entity, built from whatever sources you have:
+
+```bash
+python3 pbl_legal.py link suggest +27821234567 +27839876543 --case HAWKS-2026-014   # scans your breach_data/ for both numbers
+python3 pbl_legal.py link add +27821234567 +27839876543 --case HAWKS-2026-014 --kind imei_shared --source "CDR p.4"
+python3 pbl_legal.py link report --case HAWKS-2026-014 --format all
+```
+
+Evidence kinds needing operator data (`rica_same_subscriber`, `imei_shared`, `cdr_cooccurrence`) go through
+the same authorisation gate as everything else; open-source kinds (`breach_same_row`,
+`breach_shared_identifier`, `analyst_observation`) don't need one. The score is a capped, documented
+heuristic (noisy-OR across independent evidence *types*, not a simple sum) - every report prints the weights
+used and the disclaimer that this is an indicator, never an identification.
+
+### `towers` — cell-site analysis of operator records
+
+Takes the CDR/cell-site file(s) the operator handed over and resolves each event to a real position instead
+of a raw cell ID, flags physically impossible movements between events, and finds candidate same-entity
+evidence (shared handset, repeated co-location) for you to approve.
+
+```bash
+python3 pbl_legal.py towers operator_records.csv --case HAWKS-2026-014
+```
+
+- **Column detection** is automatic for common operator export names (MSISDN, Cell_ID, LAC, Start_Time,
+  etc.); if it can't find what it needs, it tells you which columns it found and you map them explicitly:
+  `--map number=MSISDN --map timestamp=Start_Time`.
+- **Timestamp formats** are only ever auto-detected when unambiguous; a day/month-ambiguous format (e.g.
+  `05/06/2026`) is never guessed, since silently swapping day and month would corrupt the whole timeline -
+  use `--date-format '%d/%m/%Y %H:%M:%S'` for those.
+- **Coordinate resolution**, in order: coordinates already in the operator file → an offline OpenCellID
+  database you place in `~/.phonebookloca/cell_data/` (same free database the main tool's `OPENCELLID_API_KEY`
+  uses, downloaded separately from opencellid.org) → optionally Unwired Labs (see below).
+- **Timing Advance (TA) ring** - if your CDRs include a GSM TA column, the distance from the tower is
+  narrowed using the standard ~553.5m-per-unit conversion (GSM only; LTE/UMTS use different TA granularity
+  that isn't guessed here). No API key needed - it only uses data you already have.
+- **Unwired Labs multi-cell fix** (optional, free) - if your CDRs list more than one tower visible at the
+  same moment (columns like `Neighbor2_CID`/`Neighbor2_Signal` or `CID2`/`Signal2` are auto-detected), set
+  `UNWIREDLABS_API_KEY` and those events get a real multilateration fix from a live coverage dataset instead
+  of just the serving tower's coordinates - meaningfully tighter than one tower alone. Get a free key (no
+  card, forever-free Developer plan, 100 requests/day) at https://my.unwiredlabs.com/trial. Identical
+  cell-ID signatures are only queried once per run. This performs no triangulation on a live signal - it's a
+  lookup against a pre-built coverage database, using cell IDs that are already sitting in your CDR file.
+- **Output**: `.csv`, `.json`, `.html` and a `.kml` you can open in Google Earth (time slider + coverage
+  circles) or QGIS. Every input file's SHA-256 is recorded for integrity.
+- `--only-covered` skips numbers the authorisation doesn't cover instead of refusing the whole run;
+  `--window` sets the co-location window for same-entity suggestions (default 15 minutes).
+
+**Accuracy, honestly stated:** coordinates straight from the operator file are exact; everything else is an
+estimate, and the tool labels which is which (`confidence: high/medium/low`) in every report. For anything
+going to court, a position the operator itself certifies outranks any estimate this tool computes.
 
 -----
 
@@ -407,6 +558,15 @@ del %USERPROFILE%\.phonebookloca\intel.db   # Windows
 **Something crashed with a short error message** — re-run with `--verbose` for the full traceback before
 filing an issue.
 
+**`pbl_legal.py` refuses a command with "ACCESS DENIED"** — the case, purpose or number isn't covered by an
+active authorisation. Run `python3 pbl_legal.py auth list` to see what's registered, or
+`auth check --case ... --purpose ... --number ...` to see exactly why. If you used `PBL_TWO_PERSON=1`, check
+the authorisation isn't still `pending` (needs a *different* user to run `auth verify`).
+
+**`pbl_legal.py towers` can't find the right columns** — it tells you which column names it found; map them
+explicitly with `--map number=YourColumnName --map timestamp=YourTimeColumn`. For an ambiguous date format
+(day/month order), it refuses to guess — pass `--date-format` explicitly.
+
 -----
 
 ## 🤝 Contributing
@@ -433,6 +593,9 @@ MIT License — see [LICENSE](LICENSE). Free to use, modify, and distribute with
 v2.3 update (bug fixes, cross-platform support, dormant-feature implementation).
 
 **0xb0rn3 | oxbv1** — v1.1 OSINT Go scanner and API integration, v2.0 caching/batch-analysis foundation.
+
+**Legal Evidence Module (`pbl_legal.py`)** — authorisation-gated RICA, same-entity evidence and cell-site
+analysis tooling for authorised investigations, developed by **DezTheJackal**.
 
 -----
 
