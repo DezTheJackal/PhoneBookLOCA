@@ -44,6 +44,7 @@ Usage examples:
     python3 pbl_legal.py link suggest 0821234567 0839876543 --case HAWKS-2026-014
     python3 pbl_legal.py link report --case HAWKS-2026-014
     python3 pbl_legal.py audit verify
+    python3 pbl_legal.py                              # interactive menu (same commands, no re-typing the script name)
 
 Requirements: Python 3.8+, phonenumbers (pip install phonenumbers). Linux, macOS, Windows.
 """
@@ -61,6 +62,7 @@ import math
 import os
 import re
 import secrets
+import shlex
 import sqlite3
 import sys
 from collections import Counter, defaultdict
@@ -78,7 +80,7 @@ try:
 except ImportError:
     requests = None  # optional - only needed for the Unwired Labs lookup
 
-VERSION = "2.6.0"
+VERSION = "2.7.0"
 DEFAULT_REGION = "ZA"
 
 PURPOSES = {
@@ -1775,10 +1777,12 @@ def cmd_towers(db, args):
 # ------------------------------------------------------------------------------------ CLI
 
 def build_parser():
-    p = argparse.ArgumentParser(description=f"PhoneBookLOCA legal evidence module v{VERSION} - gated, audit-logged")
+    p = argparse.ArgumentParser(
+        description=f"PhoneBookLOCA legal evidence module v{VERSION} - gated, audit-logged",
+        prog="pbl_legal.py")
     p.add_argument("--region", default=DEFAULT_REGION, help="default region for local-format numbers (default ZA)")
     p.add_argument("--version", action="version", version=f"pbl_legal {VERSION}")
-    sub = p.add_subparsers(dest="cmd", required=True)
+    sub = p.add_subparsers(dest="cmd")  # not required: no command -> interactive menu
 
     a = sub.add_parser("auth", help="manage legal authorisations").add_subparsers(dest="auth_cmd", required=True)
     add = a.add_parser("add", help="register a legal authorisation")
@@ -1858,9 +1862,11 @@ def build_parser():
     return p
 
 
-def main(argv=None):
-    args = build_parser().parse_args(argv)
-    db = LegalDB()
+# ------------------------------------------------------------------ dispatch
+
+def dispatch(db, args):
+    """Run one already-parsed command (shared by the one-shot CLI and the
+    interactive menu, so both ways of calling a command behave identically)."""
     try:
         if args.cmd == "auth":
             return {"add": cmd_auth_add, "list": cmd_auth_list, "show": cmd_auth_show, "revoke": cmd_auth_revoke,
@@ -1877,6 +1883,112 @@ def main(argv=None):
         print("\nInterrupted.")
         return 130
     return 0
+
+
+# -------------------------------------------------------------- interactive menu
+
+def banner():
+    width = 56
+    top = "+" + "-" * (width - 2) + "+"
+    title = ("|  PhoneBookLOCA Legal Evidence Module v" + VERSION).ljust(width - 1) + "|"
+    sub = "|  Gated - Audit-Logged - Authorised Use Only".ljust(width - 1) + "|"
+    print()
+    print(cyan(top))
+    print(cyan(title))
+    print(cyan(sub))
+    print(cyan(top))
+    print(yellow("\nCreated by: DezTheJackal\n"))
+
+
+def show_help():
+    print("""
+Commands (same ones work from the shell as 'python3 pbl_legal.py <command>'):
+
+  auth add                                  - register a legal authorisation (prompts for details)
+  auth list [--case CASE]                   - list authorisations
+  auth show <id>                            - show one authorisation
+  auth revoke <id> [--reason TEXT]          - revoke an authorisation
+  auth verify <id>                          - second-person verification (two-person rule)
+  auth check --case CASE --purpose P --number N [N...]   - dry-run the gate, nothing is recorded
+
+  audit show [--case CASE] [--last N]       - show recent audit log entries (default last 25)
+  audit verify                              - verify the tamper-evident hash chain
+
+  rica request <number> --case CASE         - prepare a subscriber-info request worksheet
+  rica record <number> --case CASE          - log what the operator sent back (prompts for details)
+  rica status <number> --case CASE          - show RICA records on file for a number
+
+  link add <a> <b> --case CASE --kind KIND  - record same-entity evidence
+  link suggest <numbers...> --case CASE     - scan your breach_data/ for same-entity leads
+  link show <a> <b> --case CASE             - indicator score for a pair
+  link report --case CASE [--format FMT]    - full same-entity report (md/html/json/all)
+
+  towers <file> --case CASE                 - cell-site analysis of an operator CDR file
+
+  help                                      - show this
+  quit                                      - exit
+
+Purposes (for 'auth add'/'auth check'): subscriber_info, call_data_records, cell_site_location
+Evidence kinds (for 'link add'): rica_same_subscriber, imei_shared, cdr_cooccurrence,
+  breach_same_row, breach_shared_identifier, messaging_profile_match, analyst_observation
+""")
+
+
+def interactive_menu(db, default_region=DEFAULT_REGION):
+    banner()
+    print("Type a command (auth / audit / rica / link / towers), 'help', or 'quit'.\n")
+    parser = build_parser()
+    while True:
+        try:
+            line = input(cyan("Legal> ")).strip()
+        except EOFError:
+            print("\n\nGoodbye!\n")
+            break
+        except KeyboardInterrupt:
+            print("\n\nGoodbye!\n")
+            break
+
+        if not line:
+            continue
+        low = line.lower()
+        if low in ("quit", "exit", "q"):
+            print("\nGoodbye!\n")
+            break
+        if low in ("help", "?"):
+            show_help()
+            continue
+
+        try:
+            tokens = shlex.split(line)
+        except ValueError as e:
+            print(red(f"[!] Could not parse that line: {e}"))
+            continue
+        try:
+            args = parser.parse_args(tokens)
+        except SystemExit:
+            continue  # argparse already printed its own usage/error for this line
+        if args.cmd is None:
+            print(yellow("[!] Type a command (auth / audit / rica / link / towers), 'help', or 'quit'."))
+            continue
+        if "--region" not in tokens:
+            args.region = default_region
+
+        try:
+            rc = dispatch(db, args)
+            if rc:
+                print(yellow(f"[i] Command exited with status {rc}"))
+        except KeyboardInterrupt:
+            print("\n[!] Interrupted.\n")
+        print()
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
+    db = LegalDB()
+    if args.cmd is None:
+        interactive_menu(db, args.region)
+        return 0
+    return dispatch(db, args)
 
 
 if __name__ == "__main__":
